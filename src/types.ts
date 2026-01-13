@@ -37,3 +37,19 @@ export type ActiveSession = {
 export type WorkLogs = {
   [date: string]: { [projectId: string]: SessionLog[] };
 };
+
+export type Commit = {
+  hash: string;
+  author: string;
+  message: string;
+  date: string;
+  commitUrl: string;
+};
+
+export type TaskDetails = {
+  endSession: boolean;
+  description?: string;
+  taskType: string;
+  startDate: Date | null;
+  endDate: Date | null;
+};

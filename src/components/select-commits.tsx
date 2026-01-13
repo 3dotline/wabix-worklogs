@@ -1,112 +1,46 @@
-import {
-  Action,
-  ActionPanel,
-  Color,
-  Icon,
-  List,
-  LocalStorage,
-  PopToRootType,
-  showHUD,
-  showToast,
-  Toast,
-} from "@raycast/api";
-import { ActiveSession, Project, SessionLog, TaskType, WorkLogs } from "../types";
+import { Action, ActionPanel, Color, Icon, List, showToast, Toast, useNavigation } from "@raycast/api";
+import { Commit, Project } from "../types";
 import { useExec } from "@raycast/utils";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { formatDate } from "../utils/formatDate";
 import { DateTime } from "luxon";
+import { DescriptionEntry } from "./description-entry";
 
 interface Props {
   project: Project;
   taskDetails: {
     endSession: boolean;
-    description: string;
+    description?: string;
     taskType: string;
     startDate: Date | null;
     endDate: Date | null;
   };
 }
 
-type Commit = {
-  hash: string;
-  author: string;
-  message: string;
-  date: string;
-  commitUrl: string;
-};
-
 export function SelectCommits({ project, taskDetails }: Props) {
+  const { push } = useNavigation();
   const [selected, setSelected] = useState(project.repositories[0]);
   const [selectedCommits, setSelectedCommits] = useState<Commit[]>([]);
 
-  const endTask = useCallback(async () => {
+  const handleContinue = () => {
     if (selectedCommits.length === 0) {
-      await showToast({
+      showToast({
         style: Toast.Style.Failure,
         title: "No commits selected",
-        message: "Please select at least one commit before saving the worklog.",
+        message: "Please select at least one commit to continue.",
       });
       return;
     }
 
-    const activeSession = await LocalStorage.getItem("activeSession");
-    if (!activeSession) {
-      await showToast(Toast.Style.Failure, "No active session");
-      return;
-    }
-
-    if (typeof activeSession !== "string") {
-      await showToast(Toast.Style.Failure, "Invalid active session");
-      await LocalStorage.removeItem("activeSession");
-      return;
-    }
-
-    const session: ActiveSession = JSON.parse(activeSession);
-    if (!session.logs?.length) session.logs = [];
-
-    const startTime = new Date(
-      taskDetails.startDate ?? session.logs[session.logs.length - 1]?.endTime ?? session.startTime,
+    push(
+      <DescriptionEntry
+        project={project}
+        taskDetails={taskDetails}
+        selectedCommits={selectedCommits}
+        repoPath={selected.url}
+      />,
     );
-    const endTime = new Date(taskDetails.endDate || new Date().getTime());
-
-    const sessionLog: SessionLog = {
-      projectId: project.id,
-      description: taskDetails.description,
-      startTime: startTime.getTime(),
-      endTime: endTime.getTime(),
-      githubUris: selectedCommits.map((commit) => commit.commitUrl),
-      type: taskDetails.taskType as TaskType,
-    };
-    const newActiveSession: ActiveSession = {
-      logs: [...session.logs, sessionLog],
-      startTime: session.startTime,
-      projectId: session.projectId,
-    };
-    if (taskDetails.endSession) {
-      await LocalStorage.removeItem("activeSession");
-      const worklogs = await LocalStorage.getItem<string>("worklogs");
-      const worklogsObj: WorkLogs = worklogs ? JSON.parse(worklogs) : {};
-
-      const sessionDate = DateTime.fromMillis(session.startTime).toFormat("yyyy-MM-dd");
-
-      const newWorklogs = {
-        ...worklogsObj,
-        [sessionDate]: {
-          ...(worklogsObj[sessionDate] || {}),
-          [project.id]: [...(worklogsObj[sessionDate]?.[project.id] || []), ...newActiveSession.logs],
-        },
-      };
-
-      await LocalStorage.setItem("worklogs", JSON.stringify(newWorklogs));
-    } else {
-      await LocalStorage.setItem("activeSession", JSON.stringify(newActiveSession));
-    }
-    const duration = DateTime.fromJSDate(endTime).diff(DateTime.fromJSDate(startTime), ["hours"]).toObject().hours;
-    showHUD(`Session ended, ${duration?.toFixed(2)} hours`, {
-      popToRootType: PopToRootType.Immediate,
-      clearRootSearch: true,
-    });
-  }, [selectedCommits, taskDetails, project]);
+  };
 
   const { data: remoteData, isLoading: remoteLoading } = useExec("git", ["config", "--get", "remote.origin.url"], {
     cwd: selected.url,
@@ -257,11 +191,7 @@ export function SelectCommits({ project, taskDetails }: Props) {
                             icon={isSelected ? Icon.XMarkCircle : Icon.Checkmark}
                             onAction={() => toggleCommit(commit)}
                           />
-                          <Action
-                            title="Save Worklog"
-                            icon={{ source: Icon.CheckRosette, tintColor: Color.Green }}
-                            onAction={() => endTask()}
-                          />
+                          <Action title="Continue" icon={Icon.ArrowRight} onAction={handleContinue} />
                           <Action.OpenInBrowser
                             url={commit.commitUrl}
                             title="Open Commit in Browser"
@@ -313,7 +243,6 @@ export function SelectCommits({ project, taskDetails }: Props) {
                                   />
                                 </List.Item.Detail.Metadata.TagList>
                               )}
-                              <List.Item.Detail.Metadata.Label title="Description" text={taskDetails.description} />
                               <List.Item.Detail.Metadata.TagList title="End Session">
                                 <List.Item.Detail.Metadata.TagList.Item
                                   text={taskDetails.endSession ? "Yes" : "No"}

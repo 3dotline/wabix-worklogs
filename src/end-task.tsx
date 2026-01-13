@@ -1,24 +1,12 @@
-import {
-  Action,
-  ActionPanel,
-  Detail,
-  Form,
-  Icon,
-  LocalStorage,
-  PopToRootType,
-  showHUD,
-  showToast,
-  Toast,
-  useNavigation,
-} from "@raycast/api";
-import { FormValidation, useForm, usePromise } from "@raycast/utils";
+import { Action, ActionPanel, Detail, Form, Icon, LocalStorage, showToast, Toast, useNavigation } from "@raycast/api";
+import { useForm, usePromise } from "@raycast/utils";
 
-import { ActiveSession, Project, SessionLog, TaskType, WorkLogs } from "./types";
-import { useRef } from "react";
+import { ActiveSession, Project, TaskType } from "./types";
+import { useRef, useState, useEffect } from "react";
 import { formatDate } from "./utils/formatDate";
 import { SelectCommits } from "./components/select-commits";
 import { ManageProject } from "./components/manage-project";
-import { DateTime } from "luxon";
+import { completeTask } from "./utils/complete-task";
 
 function requiresGithubUrl(type: string): boolean {
   return ([TaskType.TASK, TaskType.BUG_FIX, TaskType.CHANGE_REQUEST] as string[]).includes(type);
@@ -27,6 +15,7 @@ function requiresGithubUrl(type: string): boolean {
 export default function StartWork() {
   const { push } = useNavigation();
   const taskTypeDropdownRef = useRef<Form.Dropdown>(null);
+  const [currentTaskType, setCurrentTaskType] = useState<string>(TaskType.TASK);
 
   const {
     data: activeSessionData,
@@ -61,6 +50,8 @@ export default function StartWork() {
     return { session, project };
   });
 
+  const showDescription = !requiresGithubUrl(currentTaskType);
+
   const { itemProps, values, handleSubmit } = useForm<{
     description: string;
     taskType: string;
@@ -80,49 +71,14 @@ export default function StartWork() {
         return;
       }
 
-      const { session, project } = activeSessionData;
-      if (!session.logs?.length) session.logs = [];
-
-      const startTime = new Date(
-        values.startDate ?? session.logs[session.logs.length - 1]?.endTime ?? session.startTime,
-      );
-      const endTime = new Date(values.endDate || new Date().getTime());
-      const sessionLog: SessionLog = {
-        projectId: project.id,
+      await completeTask({
+        project: activeSessionData.project,
+        taskType: values.taskType as TaskType,
         description: values.description,
-        startTime: startTime.getTime(),
-        endTime: endTime.getTime(),
+        startDate: values.startDate,
+        endDate: values.endDate,
+        endSession: values.endSession,
         githubUris: [],
-        type: values.taskType as TaskType,
-      };
-      const newActiveSession: ActiveSession = {
-        logs: [...session.logs, sessionLog],
-        startTime: session.startTime,
-        projectId: session.projectId,
-      };
-      if (values.endSession) {
-        await LocalStorage.removeItem("activeSession");
-        const worklogs = await LocalStorage.getItem<string>("worklogs");
-        const worklogsObj: WorkLogs = worklogs ? JSON.parse(worklogs) : {};
-
-        const sessionDate = DateTime.fromMillis(session.startTime).toFormat("yyyy-MM-dd");
-
-        const newWorklogs = {
-          ...worklogsObj,
-          [sessionDate]: {
-            ...(worklogsObj[sessionDate] || {}),
-            [project.id]: [...(worklogsObj[sessionDate]?.[project.id] || []), ...newActiveSession.logs],
-          },
-        };
-
-        await LocalStorage.setItem("worklogs", JSON.stringify(newWorklogs));
-      } else {
-        await LocalStorage.setItem("activeSession", JSON.stringify(newActiveSession));
-      }
-      const duration = DateTime.fromJSDate(endTime).diff(DateTime.fromJSDate(startTime), ["hours"]).toObject().hours;
-      showHUD(`Session ended, ${duration?.toFixed(2)} hours`, {
-        popToRootType: PopToRootType.Immediate,
-        clearRootSearch: true,
       });
     },
     initialValues: {
@@ -133,7 +89,11 @@ export default function StartWork() {
       endDate: null,
     },
     validation: {
-      description: FormValidation.Required,
+      description: (value) => {
+        if (!requiresGithubUrl(currentTaskType) && !value) {
+          return "Description is required";
+        }
+      },
       taskType: (value) => {
         if (!value) return "Task type is required";
         if (!Object.values(TaskType).includes(value as TaskType)) {
@@ -142,6 +102,10 @@ export default function StartWork() {
       },
     },
   });
+
+  useEffect(() => {
+    setCurrentTaskType(values.taskType);
+  }, [values.taskType]);
 
   if (!activeSessionData && fetchingActiveSession) return <Detail />;
   if (!activeSessionData) return <Detail markdown="No active session found." />;
@@ -192,14 +156,16 @@ export default function StartWork() {
         <Form.Dropdown.Item value={String(TaskType.OTHER)} title="Other" icon={Icon.QuestionMark} />
       </Form.Dropdown>
 
-      <Form.TextArea
-        id="description"
-        title="Description"
-        placeholder="What did you work on?"
-        enableMarkdown
-        autoFocus
-        info="Use ⌘ + Enter to submit"
-      />
+      {showDescription && (
+        <Form.TextArea
+          id="description"
+          title="Description"
+          placeholder="What did you work on?"
+          enableMarkdown
+          autoFocus
+          info="Use ⌘ + Enter to submit"
+        />
+      )}
 
       <Form.Checkbox id="endSession" label="Close work session after task" defaultValue={false} />
 
