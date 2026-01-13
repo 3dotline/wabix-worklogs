@@ -1,10 +1,24 @@
 import { List, Icon, LocalStorage, Color, ActionPanel, Action, Alert, confirmAlert } from "@raycast/api";
 import { usePromise } from "@raycast/utils";
 import { Project, WorkLogs, ActiveSession } from "./types";
-import { formatDate } from "./utils/formatDate";
 import { DateTime } from "luxon";
-import { Fragment } from "react/jsx-runtime";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
+import { deleteLog } from "./utils/worklogs";
+import { formatDate } from "./utils/formatDate";
+
+function formatDuration(startTime: number, endTime: number): string {
+  const duration = DateTime.fromMillis(endTime).diff(DateTime.fromMillis(startTime), ["hours", "minutes"]);
+  const hours = Math.floor(duration.hours);
+  const minutes = Math.floor(duration.minutes);
+
+  if (hours > 0 && minutes > 0) {
+    return `${hours}h ${minutes}m`;
+  } else if (hours > 0) {
+    return `${hours}h`;
+  } else {
+    return `${minutes}m`;
+  }
+}
 
 export default function Command() {
   const { data: hasToken } = usePromise(async () => {
@@ -18,7 +32,7 @@ export default function Command() {
     revalidate,
   } = usePromise(async () => {
     const logs = await LocalStorage.getItem<string>("worklogs");
-    if (!logs) return [];
+    if (!logs) return null;
     return JSON.parse(logs) as WorkLogs;
   }, []);
 
@@ -58,14 +72,75 @@ export default function Command() {
 
     await LocalStorage.removeItem("worklogs");
     await revalidate();
-  }, []);
+  }, [revalidate]);
+
+  const handleDeleteLog = useCallback(
+    async (date: string, projectId: string, logIndex: number) => {
+      const confirmed = await confirmAlert({
+        title: "Delete Log",
+        message: "Are you sure you want to delete this log entry? This action cannot be undone.",
+        primaryAction: {
+          title: "Delete",
+          style: Alert.ActionStyle.Destructive,
+        },
+      });
+
+      if (confirmed) {
+        await deleteLog(date, projectId, logIndex);
+        await revalidate();
+      }
+    },
+    [revalidate],
+  );
+
+  const allLogsJson = useMemo(() => {
+    if (!logs || !projects) return "[]";
+
+    const allLogs = Object.entries(logs)
+      .sort(
+        ([dateA], [dateB]) =>
+          DateTime.fromFormat(dateB, "yyyy-MM-dd").toMillis() - DateTime.fromFormat(dateA, "yyyy-MM-dd").toMillis(),
+      )
+      .flatMap(([, prj]) =>
+        Object.entries(prj)
+          .flatMap(([projectId, sessions]) => {
+            const project = projects.find((p) => p.id === projectId);
+            if (!project) return [];
+            return sessions.map((session) => ({ session, project }));
+          })
+          .sort((a, b) => b.session.startTime - a.session.startTime)
+          .map(({ session, project }) => {
+            const duration = formatDuration(session.startTime, session.endTime);
+            const durationObj = DateTime.fromMillis(session.endTime).diff(
+              DateTime.fromMillis(session.startTime),
+              ["hours", "minutes"],
+            );
+            const decimalHours = durationObj.hours + durationObj.minutes / 60;
+            const roundedHours = Math.ceil(decimalHours * 2) / 2;
+
+            return {
+              project: project.name,
+              type: session.type,
+              duration,
+              hours: parseFloat(decimalHours.toFixed(2)),
+              hoursRounded: roundedHours,
+              description: session.description,
+              start: formatDate(session.startTime),
+              end: formatDate(session.endTime),
+              ...(session.githubUris?.length ? { githubUris: session.githubUris } : {}),
+            };
+          }),
+      );
+
+    return JSON.stringify(allLogs, null, 2);
+  }, [logs, projects]);
 
   return (
     <List
       searchBarPlaceholder="Search worklogs..."
       navigationTitle="Manage Worklogs"
-      isShowingDetail
       isLoading={isLoading || loadingProjects}
+      isShowingDetail
     >
       <List.EmptyView
         title="No Worklogs Found"
@@ -74,17 +149,10 @@ export default function Command() {
       />
 
       {activeSession && projects && (
-        <List.Section title="🔴 Active Session">
+        <List.Section title="Active Session">
           {(() => {
             const project = projects.find((p) => p.id === activeSession.projectId);
             const currentTime = Date.now();
-            const sessionStart = activeSession.logs?.length
-              ? activeSession.logs[activeSession.logs.length - 1].endTime
-              : activeSession.startTime;
-            const currentDuration = DateTime.fromMillis(currentTime).diff(DateTime.fromMillis(sessionStart), [
-              "hours",
-              "minutes",
-            ]);
             const totalSessionDuration = DateTime.fromMillis(currentTime).diff(
               DateTime.fromMillis(activeSession.startTime),
               ["hours", "minutes"],
@@ -92,70 +160,13 @@ export default function Command() {
 
             return (
               <List.Item
-                title={`${project?.name || "Unknown Project"} (Active)`}
+                title={project?.name || "Unknown Project"}
                 accessories={[
                   {
-                    tag: {
-                      value: `${Math.floor(currentDuration.hours)}h ${Math.floor(currentDuration.minutes)}m`,
-                      color: Color.Green,
-                    },
+                    text: `${Math.floor(totalSessionDuration.hours)}h ${Math.floor(totalSessionDuration.minutes)}m`,
                   },
                 ]}
                 icon={{ source: Icon.Circle, tintColor: Color.Green }}
-                detail={
-                  <List.Item.Detail
-                    metadata={
-                      <List.Item.Detail.Metadata>
-                        <List.Item.Detail.Metadata.TagList title="Status">
-                          <List.Item.Detail.Metadata.TagList.Item text="Active Session" color={Color.Green} />
-                        </List.Item.Detail.Metadata.TagList>
-                        <List.Item.Detail.Metadata.TagList title="Current Task Duration">
-                          <List.Item.Detail.Metadata.TagList.Item
-                            text={`${Math.floor(currentDuration.hours)}h ${Math.floor(currentDuration.minutes)}m`}
-                            color={Color.Orange}
-                          />
-                        </List.Item.Detail.Metadata.TagList>
-                        <List.Item.Detail.Metadata.TagList title="Total Session Duration">
-                          <List.Item.Detail.Metadata.TagList.Item
-                            text={`${Math.floor(totalSessionDuration.hours)}h ${Math.floor(totalSessionDuration.minutes)}m`}
-                            color={Color.Blue}
-                          />
-                        </List.Item.Detail.Metadata.TagList>
-                        <List.Item.Detail.Metadata.Label
-                          title="Session Started"
-                          text={formatDate(activeSession.startTime)}
-                        />
-                        <List.Item.Detail.Metadata.Label title="Current Task Started" text={formatDate(sessionStart)} />
-                        {activeSession.logs && activeSession.logs.length > 0 && (
-                          <>
-                            <List.Item.Detail.Metadata.Separator />
-                            <List.Item.Detail.Metadata.Label
-                              title="Completed Tasks"
-                              text={`${activeSession.logs.length} task(s)`}
-                            />
-                            {activeSession.logs.map((log, index) => {
-                              const duration = DateTime.fromMillis(log.endTime).diff(
-                                DateTime.fromMillis(log.startTime),
-                                ["hours", "minutes"],
-                              );
-                              return (
-                                <Fragment key={index}>
-                                  <List.Item.Detail.Metadata.TagList title={`Task ${index + 1} - ${log.type}`}>
-                                    <List.Item.Detail.Metadata.TagList.Item
-                                      text={`${Math.floor(duration.hours)}h ${Math.floor(duration.minutes)}m`}
-                                      color={Color.Purple}
-                                    />
-                                  </List.Item.Detail.Metadata.TagList>
-                                  <List.Item.Detail.Metadata.Label title="Description" text={log.description} />
-                                </Fragment>
-                              );
-                            })}
-                          </>
-                        )}
-                      </List.Item.Detail.Metadata>
-                    }
-                  />
-                }
               />
             );
           })()}
@@ -171,122 +182,88 @@ export default function Command() {
           )
           .map(([date, prj]) => (
             <List.Section key={date} title={DateTime.fromFormat(date, "yyyy-MM-dd").toFormat("MMMM dd, yyyy")}>
-              {Object.entries(prj).map(([projectId, sessions]) => {
-                const project = projects.find((p) => p.id === projectId);
-                const withDuration = sessions.map((session) => {
-                  const duration = DateTime.fromMillis(session.endTime).diff(DateTime.fromMillis(session.startTime), [
-                    "hours",
-                    "minutes",
-                  ]);
-                  const formattedDuration = `${duration.hours}h ${duration.minutes.toFixed()}m`;
-                  return {
-                    project: project?.name || "Unknown Project",
-                    duration: formattedDuration,
+              {Object.entries(prj)
+                .flatMap(([projectId, sessions]) => {
+                  const project = projects.find((p) => p.id === projectId);
+                  if (!project) return [];
+                  return sessions.map((session, logIndex) => ({ session, logIndex, project, projectId }));
+                })
+                .sort((a, b) => b.session.startTime - a.session.startTime)
+                .map(({ session, logIndex, project, projectId }) => {
+                  const duration = formatDuration(session.startTime, session.endTime);
+                  const durationObj = DateTime.fromMillis(session.endTime).diff(
+                    DateTime.fromMillis(session.startTime),
+                    ["hours", "minutes"],
+                  );
+                  const decimalHours = durationObj.hours + durationObj.minutes / 60;
+                  const roundedHours = Math.ceil(decimalHours * 2) / 2; // Round up to nearest 0.5
+
+                  const logData = {
+                    project: project.name,
                     type: session.type,
+                    duration,
+                    hours: parseFloat(decimalHours.toFixed(2)),
+                    hoursRounded: roundedHours,
                     description: session.description,
-                    githubUris: session.githubUris?.length ? session.githubUris : undefined,
+                    start: formatDate(session.startTime),
+                    end: formatDate(session.endTime),
+                    ...(session.githubUris?.length ? { githubUris: session.githubUris } : {}),
                   };
-                });
-                const totalDurationRaw = sessions.reduce(
-                  (acc, session) => {
-                    const duration = DateTime.fromMillis(session.endTime).diff(DateTime.fromMillis(session.startTime), [
-                      "hours",
-                      "minutes",
-                    ]);
-                    return {
-                      hours: acc.hours + duration.hours,
-                      minutes: acc.minutes + duration.minutes,
-                    };
-                  },
-                  { hours: 0, minutes: 0 },
-                );
 
-                const totalDuration = {
-                  hours: totalDurationRaw.hours + Math.floor(totalDurationRaw.minutes / 60),
-                  minutes: totalDurationRaw.minutes % 60,
-                };
+                  return (
+                    <List.Item
+                      key={`${date}-${projectId}-${logIndex}`}
+                      title={project.name}
+                      accessories={[{ text: duration }, { tag: { value: session.type.padEnd(14), color: Color.Blue } }]}
+                      actions={
+                        <ActionPanel>
+                          <Action.CopyToClipboard
+                            title="Copy Log"
+                            content={JSON.stringify(logData, null, 2)}
+                            icon={Icon.Clipboard}
+                          />
+                          <Action.CopyToClipboard
+                            title="Copy All Logs"
+                            content={allLogsJson}
+                            icon={Icon.List}
+                            shortcut={{ modifiers: ["cmd", "shift"], key: "c" }}
+                          />
+                          <Action
+                            title="Delete Log"
+                            icon={Icon.Trash}
+                            style={Action.Style.Destructive}
+                            shortcut={{ modifiers: ["cmd"], key: "backspace" }}
+                            onAction={() => handleDeleteLog(date, projectId, logIndex)}
+                          />
+                          <Action
+                            title="Clear All Worklogs"
+                            style={Action.Style.Destructive}
+                            onAction={clearLogs}
+                            shortcut={{ modifiers: ["cmd", "shift"], key: "x" }}
+                            icon={Icon.Trash}
+                          />
+                        </ActionPanel>
+                      }
+                      detail={
+                        <List.Item.Detail
+                          markdown={`### ${session.type}
 
-                return (
-                  <List.Item
-                    key={`${date}-${projectId}`}
-                    title={project?.name || "Unknown Project"}
-                    accessories={[
-                      {
-                        tag: {
-                          value: `${totalDuration.hours.toFixed()}h ${totalDuration.minutes.toFixed()}m`,
+\`\`\`
+Project:    ${project.name}
+Duration:   ${duration}
+Hours:      ${decimalHours.toFixed(2)} (rounded: ${roundedHours})
+Start:      ${formatDate(session.startTime)}
+End:        ${formatDate(session.endTime)}${session.githubUris?.length ? `\nCommits:    ${session.githubUris.length}` : ""}
+\`\`\`
 
-                          color: Color.PrimaryText,
-                        },
-                      },
-                    ]}
-                    actions={
-                      <ActionPanel>
-                        <Action.CopyToClipboard
-                          title="Copy Worklog"
-                          content={JSON.stringify(withDuration, null, 2)}
-                          shortcut={{ modifiers: ["cmd"], key: "c" }}
-                          icon={Icon.Clipboard}
+\`\`\`
+${session.description.trim()}
+\`\`\``}
                         />
-                        <Action
-                          title="Clear Worklogs"
-                          style={Action.Style.Destructive}
-                          onAction={clearLogs}
-                          shortcut={{ modifiers: ["cmd", "shift"], key: "x" }}
-                          icon={Icon.Trash}
-                        />
-                      </ActionPanel>
-                    }
-                    detail={
-                      <List.Item.Detail
-                        metadata={
-                          <List.Item.Detail.Metadata>
-                            {sessions.map((session, index) => {
-                              const duration = DateTime.fromMillis(session.endTime).diff(
-                                DateTime.fromMillis(session.startTime),
-                                ["hours", "minutes"],
-                              );
-                              const formattedDuration = `${duration.hours}h ${duration.minutes.toFixed()}m`;
-
-                              return (
-                                <Fragment key={index}>
-                                  <List.Item.Detail.Metadata.TagList title="Task Type">
-                                    <List.Item.Detail.Metadata.TagList.Item text={session.type} color={Color.Blue} />
-                                  </List.Item.Detail.Metadata.TagList>
-                                  <List.Item.Detail.Metadata.TagList title="Duration">
-                                    <List.Item.Detail.Metadata.TagList.Item
-                                      text={formattedDuration}
-                                      color={Color.Magenta}
-                                    />
-                                  </List.Item.Detail.Metadata.TagList>
-                                  <List.Item.Detail.Metadata.Label title="Description" text={session.description} />
-                                  <List.Item.Detail.Metadata.Label
-                                    title="Start Time"
-                                    text={formatDate(session.startTime)}
-                                  />
-                                  <List.Item.Detail.Metadata.Label
-                                    title="End Time"
-                                    text={formatDate(session.endTime)}
-                                  />
-                                  {!!session.githubUris?.length &&
-                                    session.githubUris.map((uri, index) => (
-                                      <List.Item.Detail.Metadata.Link
-                                        key={index}
-                                        title="Commit"
-                                        text={`Commit #${index + 1}`}
-                                        target={uri}
-                                      />
-                                    ))}
-                                  <List.Item.Detail.Metadata.Separator />
-                                </Fragment>
-                              );
-                            })}
-                          </List.Item.Detail.Metadata>
-                        }
-                      />
-                    }
-                  />
-                );
-              })}
+                      }
+                    />
+                  );
+                })}
             </List.Section>
           ))}
     </List>
